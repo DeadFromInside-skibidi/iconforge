@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "iconforge"
+version = "0.1.0"
+description = "Pure-Python SVG/PNG multi-DPI app icon rasterizer, Windows .ico (PNG/BMP-DIB), Apple .icns, Android mipmap & Windows tile packager + validator"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "DeadFromInside"}]
+keywords = ["ico", "icns", "svg", "icons", "hdpi", "mipmap", "app-icon", "validator", "cross-platform"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Graphics",
+]
+dependencies = []
+
+[project.scripts]
+iconforge = "iconforge.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["iconforge*"]
