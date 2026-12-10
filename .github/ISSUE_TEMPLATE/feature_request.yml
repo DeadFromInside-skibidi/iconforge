@@ -1,0 +1,11 @@
+name: Feature Request
+description: Suggest an icon format or SVG element improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: details
+    attributes:
+      label: Proposed improvement
+    validations:
+      required: true
