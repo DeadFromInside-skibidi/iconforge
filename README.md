@@ -22,7 +22,7 @@
 
 Every OS has strict icon rules: Windows looks blurry on 150%/200% displays unless your `.ico` packs crisp 16, 24, 32, 48 (classic 32-bit BMP DIB) and 256 px (PNG) slots; macOS needs `.icns` chunks labeled with exact 4-letter codes (`icp4`..`ic10`); Android needs five `mipmap-*` density folders; and Microsoft Store apps expect scaled Start tiles. Normally, automating that requires installing heavy C libraries (`cairosvg`, `ImageMagick`, `Pillow`, `iconutil`).
 
-**IconForge** does the entire pipeline cleanly in pure Python stdlib: it renders SVG vector shapes directly into anti-aliased RGBA pixels (`2x` supersampled), resizes bilinearly per DPI slot, writes spec-compliant `.ico` / `.icns` / PNG sets, and checks every header and pixel dimension via built-in validators.
+**IconForge** does the entire pipeline cleanly in pure Python stdlib: it renders SVG vector shapes directly into anti-aliased RGBA pixels (supersampled), resizes per DPI slot on premultiplied alpha, writes spec-compliant `.ico` / `.icns` / PNG sets, and checks every header and pixel dimension via built-in validators. It ships a CLI and a small Tkinter GUI.
 
 ---
 
@@ -50,18 +50,21 @@ flowchart LR
 
 | Module | Responsibility |
 |---|---|
-| `iconforge/pngcodec.py` | Pure-Python 8-bit RGB/RGBA PNG decoder (all 5 scanline filters), RGBA encoder & bilinear resizer |
-| `iconforge/svgrender.py` | 2x supersampled anti-aliased SVG subset renderer (`rect`, `circle`, `ellipse`, `polygon`, `path` Bezier/polyline) |
-| `iconforge/formats.py` | `.ico` writer/verifier (32-bit bottom-up DIB + 1-bpp `AND` mask & PNG), `.icns` writer/verifier & multi-DPI emitter |
-| `iconforge/__main__.py` | CLI entrypoint (`build`, `ico`, `icns`, `verify`) |
+| `iconforge/pngcodec.py` | CRC-checked 8-bit RGB/RGBA/gray PNG decoder (all 5 scanline filters), RGBA encoder, premultiplied area/bilinear resizer |
+| `iconforge/svgrender.py` | Supersampled anti-aliased SVG subset renderer (shapes, `path` with curves/arcs, groups, transforms, strokes, `style=`, letterboxed `viewBox`) |
+| `iconforge/formats.py` | `.ico` writer/verifier (32-bit bottom-up DIB + 1-bpp `AND` mask & PNG), `.icns` writer/verifier, Android mipmaps & Windows tiles |
+| `iconforge/inspector.py` | `detect_kind`, `inspect_target`, `verify_target` for `.ico`/`.icns`/`.png`/`.svg` |
+| `iconforge/__main__.py` | CLI entrypoint (`build`, `ico`, `icns`, `png`, `inspect`, `verify`, `gui`) |
+| `iconforge/gui.py` | Tkinter GUI: Build (with preview), Inspect and Verify tabs |
 
 ---
 
 ## ⚙️ Core Logic Explained
 
-1. **2x Supersampled Vector Rasterizer (`iconforge.svgrender`)**: Evaluates SVG geometry at double pixel density (`out_w*2 × out_h*2`) with scanline polygon intersection and Porter-Duff `source-over` alpha blending, then box-filters `2×2` pixel quads down to crisp anti-aliased RGBA edges.
-2. **Legacy-Safe Windows `.ico` Hybrid Packing (`iconforge.formats`)**: Slots below 64 px encode bottom-up 32-bit BGRA scanlines (`biHeight = 2*h`) followed by 4-byte padded 1-bpp `AND` transparency masks (`_rgba_to_ico_dib`), while large 64–256 px slots store compact PNG payloads (`wb=0` for 256 px). `verify_ico()` checks both BMP headers and embedded PNG `IHDR` dimensions.
-3. **OSType `.icns` Chunk Packing (`iconforge.formats`)**: Prefixes each PNG payload with Apple's big-endian 4-byte OSType (`icp4`=16, `icp5`=32, `icp6`=64, `ic07`=128, `ic08`=256, `ic09`=512, `ic10`=1024) + length header and validates chunk-sum integrity on readback.
+1. **Supersampled Vector Rasterizer (`iconforge.svgrender`)**: Evaluates SVG geometry at 2–4× pixel density with scanline polygon intersection, inherits paint down `<g>` groups while composing `transform` matrices, draws strokes, and box-filters (on premultiplied alpha) down to crisp RGBA edges. A non-square `viewBox` is letterboxed unless `preserveAspectRatio="none"` asks for stretching.
+2. **Legacy-Safe Windows `.ico` Hybrid Packing (`iconforge.formats`)**: Slots below 64 px encode bottom-up 32-bit BGRA scanlines (`biHeight = 2*h`) followed by 4-byte padded 1-bpp `AND` transparency masks, while 64–256 px slots store compact PNG payloads (`wb=0` for 256 px). `verify_ico()` checks the header, every entry's offset range, overlap, DIB size/height/bpp, AND-mask length and embedded PNG `IHDR` dimensions. Sizes above 256 are refused.
+3. **OSType `.icns` Chunk Packing (`iconforge.formats`)**: Prefixes each PNG payload with Apple's big-endian 4-byte OSType (`icp4`=16, `icp5`=32, `icp6`=64, `ic07`=128, `ic08`=256, `ic09`=512, `ic10`=1024) + length header, and `verify_icns()` bounds-checks every chunk length (a length below 8 is an error, not an endless loop).
+4. **Premultiplied Resampling (`iconforge.pngcodec`)**: Area filter when shrinking and bilinear when growing, both on premultiplied samples, so transparent neighbours cannot darken the edge.
 
 ---
 
@@ -70,22 +73,30 @@ flowchart LR
 ```powershell
 pip install git+https://github.com/DeadFromInside-skibidi/iconforge
 
-# 1. Build app.ico, app.icns, Android mipmap-* & Windows Store tiles in one command
+# 1. Build app.ico, app.icns, Android mipmap-* & Windows tiles in one command
 iconforge build app_logo.svg -o dist_icons
 
 # 2. Or build single containers & verify headers/dimensions
-iconforge ico app_logo.svg -o dist\app.ico
+iconforge ico app_logo.svg -o dist\app.ico --sizes 16,24,32,48,64,256
 iconforge icns app_logo.svg -o dist\app.icns
-iconforge verify dist\app.ico
-iconforge verify dist\app.icns
+iconforge png app_logo.svg -o dist\app.png --size 512
+iconforge verify dist\app.ico dist\app.icns
+
+# 3. Desktop GUI (Build / Inspect / Verify)
+iconforge gui
 ```
 
 <details>
-<summary>📋 Sample Output (<code>iconforge ico</code> &amp; <code>iconforge verify</code>)</summary>
+<summary>📋 Sample Output (<code>iconforge build</code> &amp; <code>iconforge verify</code>)</summary>
 
 ```text
-Built ICO -> app.ico (19,183 B)
-ICO OK: {'count': 5, 'slots': ['16x16:BMP32', '24x24:BMP32', '32x32:BMP32', '48x48:BMP32', '256x256:PNG']}
+Master: 1024x1024
+ICO  -> dist\demo.ico ['16x16:BMP32', '24x24:BMP32', '32x32:BMP32', '48x48:BMP32', '64x64:PNG', '256x256:PNG']
+ICNS -> dist\demo.icns
+22 Android/Windows asset(s) under dist
+
+dist\demo.ico: ICO OK slots=['16x16:BMP32', '24x24:BMP32', '32x32:BMP32', '48x48:BMP32', '64x64:PNG', '256x256:PNG']
+dist\demo.icns: ICNS OK chunks=['icp4', 'icp5', 'icp6', 'ic07', 'ic08', 'ic09', 'ic10']
 ```
 
 </details>
@@ -96,10 +107,15 @@ ICO OK: {'count': 5, 'slots': ['16x16:BMP32', '24x24:BMP32', '32x32:BMP32', '48x
 
 | Command | Options | Purpose |
 |---|---|---|
-| `iconforge build <svg\|png>` | `-o <dir>` *(req)* | Generate `app.ico`, `app.icns`, 5 Android mipmaps & 6 Windows tile PNGs |
-| `iconforge ico <svg\|png>` | `-o <out.ico>` *(req)* | Build multi-resolution Windows `.ico` (16/24/32/48 DIB + 256 PNG) |
-| `iconforge icns <svg\|png>` | `-o <out.icns>` *(req)* | Build Apple `.icns` (16..1024 px OSType chunks) |
-| `iconforge verify <file>` | — | Verify `.ico` or `.icns` container headers, chunk lengths & PNG/DIB pixel sizes |
+| `iconforge build <svg\|png>` | `-o <dir>`, `--name`, `--sizes`, `--background`, `--json` | Generate `app.ico`, `app.icns`, 10 Android mipmaps (square + round) & 12 Windows tile PNGs |
+| `iconforge ico <svg\|png>` | `-o <out.ico>`, `--sizes`, `--background`, `--json` | Multi-resolution Windows `.ico` (DIB below 64 px, PNG from 64 px) |
+| `iconforge icns <svg\|png>` | `-o <out.icns>`, `--types`, `--background`, `--json` | Apple `.icns` (16..1024 px OSType chunks) |
+| `iconforge png <svg\|png>` | `-o <out.png>`, `--size N\|WxH`, `--background`, `--json` | One PNG, aspect kept (Linux `.desktop`, stores) |
+| `iconforge verify <files…>` | `--json` | Validate containers; exit code 1 on any problem |
+| `iconforge inspect <file>` | `--json` | Describe an `.ico`/`.icns`/`.png`/`.svg` |
+| `iconforge gui` | — | Open the desktop window |
+
+Common options: `--master-size` (SVG render size, default 1024) and `--background RRGGBB[AA]` (pad a non-square master instead of transparent).
 
 ---
 
@@ -121,7 +137,16 @@ ICO OK: {'count': 5, 'slots': ['16x16:BMP32', '24x24:BMP32', '32x32:BMP32', '48x
 <details>
 <summary><strong>Which SVG features are supported?</strong></summary>
 
-Supports `viewBox`, `rect`, `circle`, `ellipse`, `polygon`, `polyline`, `path` (`M/m/L/l/H/h/V/v/C/c/Z`), `fill`, `opacity`/`fill-opacity`, `#RGB`/`#RRGGBB`/`#RRGGBBAA`, and named CSS colors. For complex gradients/filters, export a 1024×1024 master `.png` and pass that PNG directly to `iconforge`!
+Supports `viewBox` (letterboxed), `rect` (with `rx`/`ry`), `circle`, `ellipse`, `line`, `polygon`, `polyline`, `path` (`M/L/H/V/C/S/Q/T/A/Z`, absolute and relative), nested `<g>` with inherited `fill`/`opacity`/`stroke`/`stroke-width`, `transform` (`translate`, `scale`, `rotate`, `matrix`, `skewX`, `skewY`), `style="…"` attributes, `fill-opacity`/`stroke-opacity`/`opacity`, `fill="none"`, and `#RGB`/`#RRGGBB`/`#RRGGBBAA`/`rgb()`/named colours.
+
+Gradients, filters, masks, clip paths and `<text>` are **not** rasterized. They are listed as warnings (also by `iconforge verify`) and the rest of the drawing still renders. For such artwork, export a 1024×1024 PNG and pass that as the master.
+
+</details>
+
+<details>
+<summary><strong>Why are my icon edges dark?</strong></summary>
+
+They are not, in 0.2.0. Resizing works on premultiplied alpha, so transparent pixels do not pull black into the edges. If you see a dark ring, ask `iconforge inspect` for the render warnings — the artwork probably uses a feature that is not rasterized.
 
 </details>
 
