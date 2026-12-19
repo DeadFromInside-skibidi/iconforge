@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import os
 import queue
+import re
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -35,6 +36,7 @@ class IconForgeApp(ttk.Frame):
         self._current_box: Optional[tk.Text] = None
         self._preview_images: Dict[str, tk.PhotoImage] = {}
         self._master = None  # (w, h, rgba)
+        self._master_key: Optional[tuple] = None
 
         self.input_var = tk.StringVar()
         self.outdir_var = tk.StringVar()
@@ -53,7 +55,17 @@ class IconForgeApp(ttk.Frame):
 
         ttk.Separator(self).pack(fill="x", pady=(6, 2))
         ttk.Label(self, textvariable=self.status_var, anchor="w").pack(fill="x")
-        self.after(80, self._drain)
+        self._after_id: Optional[str] = self.after(80, self._drain)
+        master.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _on_close(self) -> None:
+        if self._after_id is not None:
+            try:
+                self.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
+        self.master.destroy()
 
     # ---- plumbing ------------------------------------------------------
     def _text_box(self, parent: tk.Widget, height: int = 10) -> tk.Text:
@@ -61,9 +73,11 @@ class IconForgeApp(ttk.Frame):
         frame.pack(fill="both", expand=True, pady=(6, 0))
         box = tk.Text(frame, height=height, wrap="none", font=("Consolas", 9))
         yscroll = ttk.Scrollbar(frame, orient="vertical", command=box.yview)
-        box.configure(yscrollcommand=yscroll.set, state="disabled")
+        xscroll = ttk.Scrollbar(frame, orient="horizontal", command=box.xview)
+        box.configure(yscrollcommand=yscroll.set, xscrollcommand=xscroll.set, state="disabled")
         box.grid(row=0, column=0, sticky="nsew")
         yscroll.grid(row=0, column=1, sticky="ns")
+        xscroll.grid(row=1, column=0, sticky="ew")
         frame.rowconfigure(0, weight=1)
         frame.columnconfigure(0, weight=1)
         return box
@@ -89,8 +103,8 @@ class IconForgeApp(ttk.Frame):
                 work(*args)
             except Exception as exc:  # noqa: BLE001 - shown to the user
                 msg = f"ERROR: {exc}"
-                self._queue.put(lambda: self.status_var.set(msg))
-                self._queue.put(lambda: messagebox.showerror(label, msg))
+                self._queue.put(lambda m=msg: self.status_var.set(m))
+                self._queue.put(lambda m=msg, lbl=label: messagebox.showerror(lbl, m, parent=self.master))
                 return
             self._queue.put(lambda: self.status_var.set("Ready"))
 
@@ -112,10 +126,11 @@ class IconForgeApp(ttk.Frame):
                 self._queue.get_nowait()()
         except queue.Empty:
             pass
-        self.after(80, self._drain)
+        self._after_id = self.after(80, self._drain)
 
     def _pick_input(self) -> None:
         path = filedialog.askopenfilename(
+            parent=self.master,
             title="Master icon", filetypes=[("SVG or PNG", "*.svg *.png"), ("All files", "*.*")]
         )
         if path:
@@ -123,7 +138,7 @@ class IconForgeApp(ttk.Frame):
             self._load_preview()
 
     def _pick_dir(self) -> None:
-        path = filedialog.askdirectory(title="Output folder")
+        path = filedialog.askdirectory(parent=self.master, title="Output folder")
         if path:
             self.outdir_var.set(path)
 
@@ -143,6 +158,7 @@ class IconForgeApp(ttk.Frame):
             path, size_hint=512, background=parse_background(bg_text or None)
         )
         self._master = (w, h, rgba)
+        self._master_key = (os.path.abspath(path), bg_text.strip(), 512)
         thumb = fit_into(w, h, rgba, 128, 128)
         png = encode_png_rgba(128, 128, thumb)
         self._queue.put(lambda: self._apply_preview_png(png, w, h, warnings))
@@ -205,7 +221,6 @@ class IconForgeApp(ttk.Frame):
         return tab
 
     def _build_all(self) -> None:
-        self._current_box = self.build_log
         path, out, name, sizes_text, bg_text = self._paths()
         self._run("Building icons", self._build_all_work, path, out, name, sizes_text, bg_text)
 
@@ -215,11 +230,12 @@ class IconForgeApp(ttk.Frame):
 
         if not out:
             raise ValueError("choose an output folder")
+        safe_name = re.sub(r'[<>:"/\\|?*]+', "-", name).strip(" .") or "app"
         w, h, rgba = self._master_for(path, bg_text)
         sizes = parse_sizes(sizes_text) or list((16, 24, 32, 48, 64, 256))
         os.makedirs(out, exist_ok=True)
-        ico_path = os.path.join(out, f"{name}.ico")
-        icns_path = os.path.join(out, f"{name}.icns")
+        ico_path = os.path.join(out, f"{safe_name}.ico")
+        icns_path = os.path.join(out, f"{safe_name}.icns")
         ico_data = build_ico(w, h, rgba, sizes)
         with open(ico_path, "wb") as fh:
             fh.write(ico_data)
@@ -227,17 +243,16 @@ class IconForgeApp(ttk.Frame):
         with open(icns_path, "wb") as fh:
             fh.write(icns_data)
         assets = emit_mobile_and_tiles(w, h, rgba, out)
-        info = verify_ico(open(ico_path, "rb").read())
+        info = verify_ico(ico_data)
         text = "\n".join([
             f"ICO  -> {ico_path} ({len(ico_data):,} B)",
             f"  slots: {info['slots']}",
             f"ICNS -> {icns_path} ({len(icns_data):,} B)",
             f"{len(assets)} Android/Windows asset(s) written under {out}",
         ])
-        self._queue.put(lambda: self._show(text))
+        self._queue.put(lambda t=text: self._write(self.build_log, t))
 
     def _build_one(self, kind: str) -> None:
-        self._current_box = self.build_log
         path, out, name, sizes_text, bg_text = self._paths()
         self._run(f"Building .{kind}", self._build_one_work, kind, path, out, name, sizes_text, bg_text)
 
@@ -248,9 +263,10 @@ class IconForgeApp(ttk.Frame):
 
         if not out:
             raise ValueError("choose an output folder")
+        safe_name = re.sub(r'[<>:"/\\|?*]+', "-", name).strip(" .") or "app"
         w, h, rgba = self._master_for(path, bg_text)
         os.makedirs(out, exist_ok=True)
-        target = os.path.join(out, f"{name}.{kind}")
+        target = os.path.join(out, f"{safe_name}.{kind}")
         if kind == "ico":
             data = build_ico(w, h, rgba, parse_sizes(sizes_text) or (16, 24, 32, 48, 64, 256))
         else:
@@ -258,22 +274,24 @@ class IconForgeApp(ttk.Frame):
         with open(target, "wb") as fh:
             fh.write(data)
         text = f"Built {target} ({len(data):,} B)"
-        self._queue.put(lambda: self._show(text))
+        self._queue.put(lambda t=text: self._write(self.build_log, t))
 
     def _master_for(self, path: str, bg_text: str) -> tuple:
-        """Return the cached master, loading it when the preview was not run."""
-        if self._master is None:
+        """Return the cached master if it matches *path*, *bg_text*, and build resolution."""
+        if not path:
+            raise ValueError("choose a master .svg or .png first")
+        if not path.lower().endswith((".svg", ".png")):
+            raise ValueError("master must be .svg or .png")
+        key = (os.path.abspath(path), bg_text.strip(), 1024)
+        if self._master is None or self._master_key != key:
             from .__main__ import parse_background
             from .formats import load_master_rgba
 
-            if not path:
-                raise ValueError("choose a master .svg or .png first")
-            if not path.lower().endswith((".svg", ".png")):
-                raise ValueError("master must be .svg or .png")
             w, h, rgba, _warn = load_master_rgba(
                 path, size_hint=1024, background=parse_background(bg_text or None)
             )
             self._master = (w, h, rgba)
+            self._master_key = key
         return self._master
 
     def _tab_inspect(self, parent: tk.Widget) -> tk.Widget:
@@ -307,10 +325,11 @@ class IconForgeApp(ttk.Frame):
                 continue
             lines.append(f"  {key}: {value}")
         text = "\n".join(lines)
-        self._queue.put(lambda: self._show(text))
+        self._queue.put(lambda t=text: self._write(self.inspect_box, t))
 
     def _pick_into(self, var: tk.StringVar) -> None:
         path = filedialog.askopenfilename(
+            parent=self.master,
             title="Icon file",
             filetypes=[("Icons", "*.ico *.icns *.png *.svg"), ("All files", "*.*")],
         )
@@ -350,7 +369,7 @@ class IconForgeApp(ttk.Frame):
             if res.get(key):
                 lines.append(f"  {key}: {res[key]}")
         text = "\n".join(lines)
-        self._queue.put(lambda: self._show(text))
+        self._queue.put(lambda t=text: self._write(self.verify_box, t))
 
 
 def launch_gui() -> None:

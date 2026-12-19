@@ -108,12 +108,13 @@ def _cmd_build(args: argparse.Namespace) -> int:
     name = args.name or "app"
     ico_path = os.path.join(args.out_dir, f"{name}.ico")
     icns_path = os.path.join(args.out_dir, f"{name}.icns")
+    ico_data = build_ico(w, h, rgba, sizes)
     with open(ico_path, "wb") as fh:
-        fh.write(build_ico(w, h, rgba, sizes))
+        fh.write(ico_data)
     with open(icns_path, "wb") as fh:
         fh.write(build_icns(w, h, rgba))
     extras = emit_mobile_and_tiles(w, h, rgba, args.out_dir)
-    ico_info = verify_ico(open(ico_path, "rb").read())
+    ico_info = verify_ico(ico_data)
     if args.json:
         _print_json({
             "master": {"width": w, "height": h},
@@ -137,7 +138,7 @@ def _cmd_ico(args: argparse.Namespace) -> int:
     _ensure_parent(args.output)
     with open(args.output, "wb") as fh:
         fh.write(data)
-    info = verify_ico(open(args.output, "rb").read())
+    info = verify_ico(data)
     if args.json:
         _print_json({"path": os.path.abspath(args.output), "bytes": len(data), **info})
         return 0
@@ -159,7 +160,7 @@ def _cmd_icns(args: argparse.Namespace) -> int:
     _ensure_parent(args.output)
     with open(args.output, "wb") as fh:
         fh.write(data)
-    info = verify_icns(open(args.output, "rb").read())
+    info = verify_icns(data)
     if args.json:
         _print_json({"path": os.path.abspath(args.output), "bytes": len(data), **info})
         return 0
